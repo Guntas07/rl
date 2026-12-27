@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 import dataclasses
 import gc
 import importlib.util
@@ -208,6 +209,38 @@ def sample_history_assistant():
         ],
     ]
     return History.from_chats(chats)
+
+
+@pytest.mark.parametrize("batched", [False, True])
+def test_async_vllm_rejects_aborted_completions(monkeypatch, batched):
+    """An interrupted sample must not look like a complete rollout."""
+    monkeypatch.setattr(vllm_async, "_has_vllm", True)
+    monkeypatch.setitem(
+        sys.modules,
+        "vllm",
+        types.SimpleNamespace(SamplingParams=object, TokensPrompt=dict),
+    )
+
+    async def generate(*, prompt, request_id, **kwargs):
+        yield types.SimpleNamespace(finished=False, outputs=[])
+        yield types.SimpleNamespace(
+            finished=True,
+            outputs=[
+                types.SimpleNamespace(finish_reason="stop"),
+                types.SimpleNamespace(finish_reason=prompt),
+            ],
+        )
+
+    worker = types.SimpleNamespace(engine=types.SimpleNamespace(generate=generate))
+
+    def run(reason):
+        prompts = ["stop", reason] if batched else reason
+        return asyncio.run(vllm_async._AsyncLLMEngine.generate(worker, prompts))
+
+    result = run("length")
+    assert (result[-1] if batched else result).outputs[1].finish_reason == "length"
+    with pytest.raises(RuntimeError, match="aborted"):
+        run("abort")
 
 
 def test_async_vllm_prefix_caching_defaults_to_false(monkeypatch):

@@ -231,6 +231,9 @@ class _AsyncLLMEngine:
 
         Returns:
             RequestOutput or list of RequestOutput: Generated outputs from vLLM.
+
+        Raises:
+            RuntimeError: If vLLM aborts any completion in the request or batch.
         """
         if not _has_vllm:
             raise ImportError(
@@ -297,6 +300,12 @@ class _AsyncLLMEngine:
                 if output.finished:
                     final = output
             assert final is not None
+            # vLLM also marks interrupted requests as finished, including
+            # generations interrupted by a weight update.
+            if any(output.finish_reason == "abort" for output in final.outputs):
+                raise RuntimeError(
+                    f"vLLM aborted request {request_id} before generation completed."
+                )
             return final
 
         async def _run_generation():
